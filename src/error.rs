@@ -60,6 +60,7 @@ impl fmt::Display for Error {
 }
 
 impl From<std::io::Error> for Error {
+    #[cold]
     fn from(err: std::io::Error) -> Self {
         if err.kind() == ErrorKind::UnexpectedEof {
             Error::Eof

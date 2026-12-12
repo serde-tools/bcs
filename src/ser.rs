@@ -50,7 +50,7 @@ pub fn to_bytes<T>(value: &T) -> Result<Vec<u8>>
 where
     T: ?Sized + Serialize,
 {
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(64);
     serialize_into(&mut output, value)?;
     Ok(output)
 }
@@ -64,7 +64,7 @@ where
     if limit > crate::MAX_CONTAINER_DEPTH {
         return Err(Error::NotSupported("limit exceeds the max allowed depth"));
     }
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(64);
     serialize_into_with_limit(&mut output, value, limit)?;
     Ok(output)
 }
@@ -159,23 +159,31 @@ where
         }
     }
 
+    #[inline]
     fn output_u32_as_uleb128(&mut self, mut value: u32) -> Result<()> {
+        if value < 0x80 {
+            return self.output.write_all(&[value as u8]).map_err(Error::from);
+        }
+        let mut buf = [0u8; 5];
+        let mut i = 0;
         while value >= 0x80 {
             // Write 7 (lowest) bits of data and set the 8th bit to 1.
-            let byte = (value & 0x7f) as u8;
-            self.output.write_all(&[byte | 0x80])?;
+            buf[i] = ((value & 0x7f) as u8) | 0x80;
             value >>= 7;
+            i += 1;
         }
         // Write the remaining bits of data and set the highest bit to 0.
-        self.output.write_all(&[value as u8])?;
-        Ok(())
+        buf[i] = value as u8;
+        self.output.write_all(&buf[..=i]).map_err(Error::from)
     }
 
+    #[inline]
     fn output_variant_index(&mut self, v: u32) -> Result<()> {
         self.output_u32_as_uleb128(v)
     }
 
     /// Serialize a sequence length as a u32.
+    #[inline]
     fn output_seq_len(&mut self, len: usize) -> Result<()> {
         if len > crate::MAX_SEQUENCE_LENGTH {
             return Err(Error::ExceededMaxLen(len));
@@ -183,6 +191,7 @@ where
         self.output_u32_as_uleb128(len as u32)
     }
 
+    #[inline]
     fn enter_named_container(&mut self, name: &'static str) -> Result<()> {
         if self.max_remaining_depth == 0 {
             return Err(Error::ExceededContainerDepthLimit(name));
@@ -206,50 +215,61 @@ where
     type SerializeStruct = Self;
     type SerializeStructVariant = Self;
 
+    #[inline]
     fn serialize_bool(self, v: bool) -> Result<()> {
         self.serialize_u8(v.into())
     }
 
+    #[inline]
     fn serialize_i8(self, v: i8) -> Result<()> {
         self.serialize_u8(v as u8)
     }
 
+    #[inline]
     fn serialize_i16(self, v: i16) -> Result<()> {
         self.serialize_u16(v as u16)
     }
 
+    #[inline]
     fn serialize_i32(self, v: i32) -> Result<()> {
         self.serialize_u32(v as u32)
     }
 
+    #[inline]
     fn serialize_i64(self, v: i64) -> Result<()> {
         self.serialize_u64(v as u64)
     }
 
+    #[inline]
     fn serialize_i128(self, v: i128) -> Result<()> {
         self.serialize_u128(v as u128)
     }
 
+    #[inline]
     fn serialize_u8(self, v: u8) -> Result<()> {
         self.output.write_all(&[v])?;
         Ok(())
     }
 
+    #[inline]
     fn serialize_u16(self, v: u16) -> Result<()> {
         self.output.write_all(&v.to_le_bytes())?;
         Ok(())
     }
 
+    #[inline]
     fn serialize_u32(self, v: u32) -> Result<()> {
         self.output.write_all(&v.to_le_bytes())?;
         Ok(())
     }
 
+    #[inline]
     fn serialize_u64(self, v: u64) -> Result<()> {
         self.output.write_all(&v.to_le_bytes())?;
         Ok(())
     }
 
+    #[inline]
     fn serialize_u128(self, v: u128) -> Result<()> {
         self.output.write_all(&v.to_le_bytes())?;
         Ok(())
@@ -268,11 +288,13 @@ where
     }
 
     // Just serialize the string as a raw byte array
+    #[inline]
     fn serialize_str(self, v: &str) -> Result<()> {
         self.serialize_bytes(v.as_bytes())
     }
 
     // Serialize a byte array as an array of bytes.
+    #[inline]
     fn serialize_bytes(mut self, v: &[u8]) -> Result<()> {
         self.output_seq_len(v.len())?;
         self.output.write_all(v)?;
@@ -374,8 +396,9 @@ where
         Ok(self)
     }
 
-    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap> {
-        Ok(MapSerializer::new(self))
+    #[inline]
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap> {
+        Ok(MapSerializer::new(self, len))
     }
 
     fn serialize_struct(
@@ -412,6 +435,7 @@ where
     type Ok = ();
     type Error = Error;
 
+    #[inline]
     fn serialize_element<T>(&mut self, value: &T) -> Result<()>
     where
         T: ?Sized + Serialize,
@@ -419,6 +443,7 @@ where
         value.serialize(Serializer::new(&mut *self.output, self.max_remaining_depth))
     }
 
+    #[inline]
     fn end(self) -> Result<()> {
         Ok(())
     }
@@ -431,6 +456,7 @@ where
     type Ok = ();
     type Error = Error;
 
+    #[inline]
     fn serialize_element<T>(&mut self, value: &T) -> Result<()>
     where
         T: ?Sized + Serialize,
@@ -438,6 +464,7 @@ where
         value.serialize(Serializer::new(&mut *self.output, self.max_remaining_depth))
     }
 
+    #[inline]
     fn end(self) -> Result<()> {
         Ok(())
     }
@@ -450,6 +477,7 @@ where
     type Ok = ();
     type Error = Error;
 
+    #[inline]
     fn serialize_field<T>(&mut self, value: &T) -> Result<()>
     where
         T: ?Sized + Serialize,
@@ -457,6 +485,7 @@ where
         value.serialize(Serializer::new(&mut *self.output, self.max_remaining_depth))
     }
 
+    #[inline]
     fn end(self) -> Result<()> {
         Ok(())
     }
@@ -469,6 +498,7 @@ where
     type Ok = ();
     type Error = Error;
 
+    #[inline]
     fn serialize_field<T>(&mut self, value: &T) -> Result<()>
     where
         T: ?Sized + Serialize,
@@ -476,6 +506,7 @@ where
         value.serialize(Serializer::new(&mut *self.output, self.max_remaining_depth))
     }
 
+    #[inline]
     fn end(self) -> Result<()> {
         Ok(())
     }
@@ -484,16 +515,24 @@ where
 #[doc(hidden)]
 pub struct MapSerializer<W> {
     serializer: Serializer<W>,
-    entries: Vec<(Vec<u8>, Vec<u8>)>,
-    next_key: Option<Vec<u8>>,
+    buffer: Vec<u8>,
+    /// Each entry stores `(key_start, key_end, val_end)` into `buffer`.
+    /// Because key and value are serialized contiguously, `key_start..key_end` is the key
+    /// and `key_start..val_end` is the full entry ready for a single `write_all`.
+    entries: Vec<(usize, usize, usize)>,
+    pending_key: Option<(usize, usize)>,
 }
 
 impl<W> MapSerializer<W> {
-    fn new(serializer: Serializer<W>) -> Self {
+    #[inline]
+    fn new(serializer: Serializer<W>, len: Option<usize>) -> Self {
+        let cap = len.unwrap_or(0).min(4096);
+        let buf_cap = cap.saturating_mul(16).min(4096);
         MapSerializer {
             serializer,
-            entries: Vec::new(),
-            next_key: None,
+            buffer: Vec::with_capacity(buf_cap),
+            entries: Vec::with_capacity(cap),
+            pending_key: None,
         }
     }
 }
@@ -505,35 +544,36 @@ where
     type Ok = ();
     type Error = Error;
 
+    #[inline]
     fn serialize_key<T>(&mut self, key: &T) -> Result<()>
     where
         T: ?Sized + Serialize,
     {
-        if self.next_key.is_some() {
+        if self.pending_key.is_some() {
             return Err(Error::ExpectedMapValue);
         }
 
-        let mut output = Vec::new();
+        let start = self.buffer.len();
         key.serialize(Serializer::new(
-            &mut output,
+            &mut self.buffer,
             self.serializer.max_remaining_depth,
         ))?;
-        self.next_key = Some(output);
+        self.pending_key = Some((start, self.buffer.len()));
         Ok(())
     }
 
+    #[inline]
     fn serialize_value<T>(&mut self, value: &T) -> Result<()>
     where
         T: ?Sized + Serialize,
     {
-        match self.next_key.take() {
-            Some(key) => {
-                let mut output = Vec::new();
+        match self.pending_key.take() {
+            Some((key_start, key_end)) => {
                 value.serialize(Serializer::new(
-                    &mut output,
+                    &mut self.buffer,
                     self.serializer.max_remaining_depth,
                 ))?;
-                self.entries.push((key, output));
+                self.entries.push((key_start, key_end, self.buffer.len()));
                 Ok(())
             }
             None => Err(Error::ExpectedMapKey),
@@ -541,18 +581,24 @@ where
     }
 
     fn end(mut self) -> Result<()> {
-        if self.next_key.is_some() {
+        if self.pending_key.is_some() {
             return Err(Error::ExpectedMapValue);
         }
-        self.entries.sort_by(|e1, e2| e1.0.cmp(&e2.0));
-        self.entries.dedup_by(|e1, e2| e1.0.eq(&e2.0));
+        let buffer = &self.buffer;
+        if self.entries.len() > 1 {
+            self.entries
+                .sort_by(|e1, e2| buffer[e1.0..e1.1].cmp(&buffer[e2.0..e2.1]));
+            self.entries
+                .dedup_by(|e1, e2| buffer[e1.0..e1.1] == buffer[e2.0..e2.1]);
+        }
 
         let len = self.entries.len();
         self.serializer.output_seq_len(len)?;
 
-        for (key, value) in &self.entries {
-            self.serializer.output.write_all(key)?;
-            self.serializer.output.write_all(value)?;
+        for &(key_start, _key_end, val_end) in &self.entries {
+            self.serializer
+                .output
+                .write_all(&buffer[key_start..val_end])?;
         }
 
         Ok(())
@@ -566,6 +612,7 @@ where
     type Ok = ();
     type Error = Error;
 
+    #[inline]
     fn serialize_field<T>(&mut self, _key: &'static str, value: &T) -> Result<()>
     where
         T: ?Sized + Serialize,
@@ -573,6 +620,7 @@ where
         value.serialize(Serializer::new(&mut *self.output, self.max_remaining_depth))
     }
 
+    #[inline]
     fn end(self) -> Result<()> {
         Ok(())
     }
@@ -585,6 +633,7 @@ where
     type Ok = ();
     type Error = Error;
 
+    #[inline]
     fn serialize_field<T>(&mut self, _key: &'static str, value: &T) -> Result<()>
     where
         T: ?Sized + Serialize,
@@ -592,6 +641,7 @@ where
         value.serialize(Serializer::new(&mut *self.output, self.max_remaining_depth))
     }
 
+    #[inline]
     fn end(self) -> Result<()> {
         Ok(())
     }

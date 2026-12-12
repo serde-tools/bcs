@@ -216,6 +216,7 @@ trait BcsDeserializer<'de> {
     /// the there are no more bytes remaining in the input stream.
     fn end(&mut self) -> Result<()>;
 
+    #[inline]
     fn parse_bool(&mut self) -> Result<bool> {
         let byte = self.next()?;
 
@@ -226,49 +227,65 @@ trait BcsDeserializer<'de> {
         }
     }
 
+    #[inline]
     fn next(&mut self) -> Result<u8> {
         let mut byte = [0u8; 1];
         self.fill_slice(&mut byte)?;
         Ok(byte[0])
     }
 
+    #[inline]
     fn parse_u8(&mut self) -> Result<u8> {
         self.next()
     }
 
+    #[inline]
     fn parse_u16(&mut self) -> Result<u16> {
         let mut le_bytes = [0; 2];
         self.fill_slice(&mut le_bytes)?;
         Ok(u16::from_le_bytes(le_bytes))
     }
 
+    #[inline]
     fn parse_u32(&mut self) -> Result<u32> {
         let mut le_bytes = [0; 4];
         self.fill_slice(&mut le_bytes)?;
         Ok(u32::from_le_bytes(le_bytes))
     }
 
+    #[inline]
     fn parse_u64(&mut self) -> Result<u64> {
         let mut le_bytes = [0; 8];
         self.fill_slice(&mut le_bytes)?;
         Ok(u64::from_le_bytes(le_bytes))
     }
 
+    #[inline]
     fn parse_u128(&mut self) -> Result<u128> {
         let mut le_bytes = [0; 16];
         self.fill_slice(&mut le_bytes)?;
         Ok(u128::from_le_bytes(le_bytes))
     }
 
+    #[inline]
     fn parse_u32_from_uleb128(&mut self) -> Result<u32> {
-        let mut value: u64 = 0;
-        for shift in (0..32).step_by(7) {
+        let first = self.next()?;
+        if first < 0x80 {
+            return Ok(u32::from(first));
+        }
+        self.parse_u32_from_uleb128_slow(first)
+    }
+
+    #[cold]
+    fn parse_u32_from_uleb128_slow(&mut self, first: u8) -> Result<u32> {
+        let mut value = u64::from(first & 0x7f);
+        for shift in (7..32).step_by(7) {
             let byte = self.next()?;
             let digit = byte & 0x7f;
             value |= u64::from(digit) << shift;
             // If the highest bit of `byte` is 0, return the final value.
             if digit == byte {
-                if shift > 0 && digit == 0 {
+                if digit == 0 {
                     // We only accept canonical ULEB128 encodings, therefore the
                     // heaviest (and last) base-128 digit must be non-zero.
                     return Err(Error::NonCanonicalUleb128Encoding);
@@ -282,6 +299,7 @@ trait BcsDeserializer<'de> {
         Err(Error::IntegerOverflowDuringUleb128Decoding)
     }
 
+    #[inline]
     fn parse_length(&mut self) -> Result<usize> {
         let len = self.parse_u32_from_uleb128()? as usize;
         if len > crate::MAX_SEQUENCE_LENGTH {
@@ -351,19 +369,30 @@ impl<'de, R: Read> BcsDeserializer<'de> for Deserializer<TeeReader<R>> {
 
 impl<'de> BcsDeserializer<'de> for Deserializer<&'de [u8]> {
     type MaybeBorrowedBytes = &'de [u8];
+
+    #[inline]
     fn next(&mut self) -> Result<u8> {
-        let byte = self.peek()?;
-        self.input = &self.input[1..];
-        Ok(byte)
+        match self.input.split_first() {
+            Some((&byte, rest)) => {
+                self.input = rest;
+                Ok(byte)
+            }
+            None => Err(Error::Eof),
+        }
     }
 
+    #[inline]
     fn fill_slice(&mut self, slice: &mut [u8]) -> Result<()> {
-        for byte in slice {
-            *byte = self.next()?;
+        if self.input.len() < slice.len() {
+            return Err(Error::Eof);
         }
+        let (head, tail) = self.input.split_at(slice.len());
+        slice.copy_from_slice(head);
+        self.input = tail;
         Ok(())
     }
 
+    #[inline]
     fn parse_and_visit_str<V>(&mut self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -371,6 +400,7 @@ impl<'de> BcsDeserializer<'de> for Deserializer<&'de [u8]> {
         visitor.visit_borrowed_str(self.parse_string()?)
     }
 
+    #[inline]
     fn parse_and_visit_bytes<V>(&mut self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -378,6 +408,7 @@ impl<'de> BcsDeserializer<'de> for Deserializer<&'de [u8]> {
         visitor.visit_borrowed_bytes(self.parse_bytes()?)
     }
 
+    #[inline]
     fn next_key_seed<V: DeserializeSeed<'de>>(
         &mut self,
         seed: V,
@@ -389,6 +420,7 @@ impl<'de> BcsDeserializer<'de> for Deserializer<&'de [u8]> {
         Ok((key_value, key_bytes))
     }
 
+    #[inline]
     fn end(&mut self) -> Result<()> {
         if self.input.is_empty() {
             Ok(())
@@ -399,17 +431,18 @@ impl<'de> BcsDeserializer<'de> for Deserializer<&'de [u8]> {
 }
 
 impl<'de> Deserializer<&'de [u8]> {
-    fn peek(&mut self) -> Result<u8> {
-        self.input.first().copied().ok_or(Error::Eof)
-    }
-
+    #[inline]
     fn parse_bytes(&mut self) -> Result<&'de [u8]> {
         let len = self.parse_length()?;
-        let slice = self.input.get(..len).ok_or(Error::Eof)?;
-        self.input = &self.input[len..];
+        if self.input.len() < len {
+            return Err(Error::Eof);
+        }
+        let (slice, rest) = self.input.split_at(len);
+        self.input = rest;
         Ok(slice)
     }
 
+    #[inline]
     fn parse_string(&mut self) -> Result<&'de str> {
         let slice = self.parse_bytes()?;
         std::str::from_utf8(slice).map_err(|_| Error::Utf8)
@@ -417,6 +450,7 @@ impl<'de> Deserializer<&'de [u8]> {
 }
 
 impl<R> Deserializer<R> {
+    #[inline]
     fn enter_named_container(&mut self, name: &'static str) -> Result<()> {
         if self.max_remaining_depth == 0 {
             return Err(Error::ExceededContainerDepthLimit(name));
@@ -425,6 +459,7 @@ impl<R> Deserializer<R> {
         Ok(())
     }
 
+    #[inline]
     fn leave_named_container(&mut self) {
         self.max_remaining_depth += 1;
     }
@@ -444,6 +479,7 @@ where
         Err(Error::NotSupported("deserialize_any"))
     }
 
+    #[inline]
     fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -451,6 +487,7 @@ where
         visitor.visit_bool(self.parse_bool()?)
     }
 
+    #[inline]
     fn deserialize_i8<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -458,6 +495,7 @@ where
         visitor.visit_i8(self.parse_u8()? as i8)
     }
 
+    #[inline]
     fn deserialize_i16<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -465,6 +503,7 @@ where
         visitor.visit_i16(self.parse_u16()? as i16)
     }
 
+    #[inline]
     fn deserialize_i32<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -472,6 +511,7 @@ where
         visitor.visit_i32(self.parse_u32()? as i32)
     }
 
+    #[inline]
     fn deserialize_i64<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -479,6 +519,7 @@ where
         visitor.visit_i64(self.parse_u64()? as i64)
     }
 
+    #[inline]
     fn deserialize_i128<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -486,6 +527,7 @@ where
         visitor.visit_i128(self.parse_u128()? as i128)
     }
 
+    #[inline]
     fn deserialize_u8<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -493,6 +535,7 @@ where
         visitor.visit_u8(self.parse_u8()?)
     }
 
+    #[inline]
     fn deserialize_u16<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -500,6 +543,7 @@ where
         visitor.visit_u16(self.parse_u16()?)
     }
 
+    #[inline]
     fn deserialize_u32<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -507,6 +551,7 @@ where
         visitor.visit_u32(self.parse_u32()?)
     }
 
+    #[inline]
     fn deserialize_u64<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -514,6 +559,7 @@ where
         visitor.visit_u64(self.parse_u64()?)
     }
 
+    #[inline]
     fn deserialize_u128<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -542,6 +588,7 @@ where
         Err(Error::NotSupported("deserialize_char"))
     }
 
+    #[inline]
     fn deserialize_str<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -549,6 +596,7 @@ where
         self.parse_and_visit_str(visitor)
     }
 
+    #[inline]
     fn deserialize_string<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -556,6 +604,7 @@ where
         self.parse_and_visit_str(visitor)
     }
 
+    #[inline]
     fn deserialize_bytes<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -563,6 +612,7 @@ where
         self.parse_and_visit_bytes(visitor)
     }
 
+    #[inline]
     fn deserialize_byte_buf<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -570,6 +620,7 @@ where
         self.parse_and_visit_bytes(visitor)
     }
 
+    #[inline]
     fn deserialize_option<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -583,6 +634,7 @@ where
         }
     }
 
+    #[inline]
     fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -590,6 +642,7 @@ where
         visitor.visit_unit()
     }
 
+    #[inline]
     fn deserialize_unit_struct<V>(self, name: &'static str, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -600,6 +653,7 @@ where
         r
     }
 
+    #[inline]
     fn deserialize_newtype_struct<V>(self, name: &'static str, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -610,6 +664,7 @@ where
         r
     }
 
+    #[inline]
     fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -618,6 +673,7 @@ where
         visitor.visit_seq(SeqDeserializer::new(self, len))
     }
 
+    #[inline]
     fn deserialize_tuple<V>(self, len: usize, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -625,6 +681,7 @@ where
         visitor.visit_seq(SeqDeserializer::new(self, len))
     }
 
+    #[inline]
     fn deserialize_tuple_struct<V>(
         self,
         name: &'static str,
@@ -640,6 +697,7 @@ where
         r
     }
 
+    #[inline]
     fn deserialize_map<V>(self, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -648,6 +706,7 @@ where
         visitor.visit_map(MapDeserializer::new(self, len))
     }
 
+    #[inline]
     fn deserialize_struct<V>(
         self,
         name: &'static str,
@@ -663,6 +722,7 @@ where
         r
     }
 
+    #[inline]
     fn deserialize_enum<V>(
         self,
         name: &'static str,
@@ -717,6 +777,7 @@ where
 {
     type Error = Error;
 
+    #[inline]
     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>>
     where
         T: DeserializeSeed<'de>,
@@ -729,6 +790,7 @@ where
         }
     }
 
+    #[inline]
     fn size_hint(&self) -> Option<usize> {
         Some(self.remaining)
     }
@@ -756,6 +818,7 @@ where
 {
     type Error = Error;
 
+    #[inline]
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>>
     where
         K: DeserializeSeed<'de>,
@@ -776,6 +839,7 @@ where
         }
     }
 
+    #[inline]
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value>
     where
         V: DeserializeSeed<'de>,
@@ -783,6 +847,7 @@ where
         seed.deserialize(&mut *self.de)
     }
 
+    #[inline]
     fn size_hint(&self) -> Option<usize> {
         Some(self.remaining)
     }
@@ -795,6 +860,7 @@ where
     type Error = Error;
     type Variant = Self;
 
+    #[inline]
     fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant)>
     where
         V: DeserializeSeed<'de>,
@@ -811,10 +877,12 @@ where
 {
     type Error = Error;
 
+    #[inline]
     fn unit_variant(self) -> Result<()> {
         Ok(())
     }
 
+    #[inline]
     fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value>
     where
         T: DeserializeSeed<'de>,
@@ -822,6 +890,7 @@ where
         seed.deserialize(self)
     }
 
+    #[inline]
     fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
@@ -829,6 +898,7 @@ where
         de::Deserializer::deserialize_tuple(self, len, visitor)
     }
 
+    #[inline]
     fn struct_variant<V>(self, fields: &'static [&'static str], visitor: V) -> Result<V::Value>
     where
         V: Visitor<'de>,
